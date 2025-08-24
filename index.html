@@ -425,6 +425,19 @@ const PURPOSES = [
    Each returns {defs, regs} strings
 ----------------------------- */
 const SNIPPETS = {
+  setapikey(){ return {
+    defs: `async def setapikey(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if len(context.args) < 2:
+        await update.message.reply_text("Usage: /setapikey <service> <key>")
+        return
+    service = context.args[0].lower()
+    key = context.args[1]
+    if "api_keys" not in context.bot_data:
+        context.bot_data["api_keys"] = {}
+    context.bot_data["api_keys"][service] = key
+    await update.message.reply_text(f"API key for {service} saved.")`,
+    regs: [`application.add_handler(CommandHandler("setapikey", setapikey))`]
+  }},
   echo(){ return {
     defs: `async def echo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message and update.message.text:
@@ -447,13 +460,26 @@ const SNIPPETS = {
   ai_stub(){ return {
     defs: `async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.message.text.replace("/chat","",1).strip() if update.message and update.message.text else ""
-    if not q: q = "Ask me anything (local stub)."
-    await update.message.reply_text("🤖 (stub) " + q)`,
+    if not q:
+        await update.message.reply_text("Ask me anything. Use /chat <question>.")
+        return
+    # local heuristic replies: echo + tiny facts
+    if "time" in q.lower():
+        await update.message.reply_text("I cannot see your local clock, but you can ask for /weather <city>!")
+        return
+    await update.message.reply_text("🤖 (local stub) " + q)`,
     regs: [`application.add_handler(CommandHandler("chat", chat))`]
   }},
   youtube_stub(){ return {
     defs: `async def ytdemo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("YouTube features need an API; this is a stub.")`,
+    query = " ".join(context.args) or ""
+    api_key = context.bot_data.get("api_keys",{}).get("youtube")
+    if api_key and query:
+        await update.message.reply_text("You have a YouTube API key configured. Use a real YouTube Data call (not included in this demo).")
+    elif query:
+        await update.message.reply_text(f"Search results: https://www.youtube.com/results?search_query={query.replace(' ', '+')}")
+    else:
+        await update.message.reply_text("Usage: /yt <search terms> — will return a YouTube search URL if no API key is set.")`,
     regs: [`application.add_handler(CommandHandler("yt", ytdemo))`]
   }},
   news(){ return {
@@ -509,6 +535,7 @@ async def quiz_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("✅ Correct!")
         context.user_data["quiz_answer"]=None
     else:
+        # don't spam incorrect messages
         pass`,
     regs: [
       `application.add_handler(CommandHandler("quiz", quiz))`,
@@ -541,21 +568,48 @@ async def fx(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         data=requests.get(f"https://api.coingecko.com/api/v3/simple/price?ids={sym}&vs_currencies=usd", timeout=8).json()
         price=data.get(sym,{}).get("usd")
-        await update.message.reply_text(f"{sym} → ${price}")
+        if price is None:
+            await update.message.reply_text("Symbol not found. Try lowercase (e.g., bitcoin).")
+        else:
+            await update.message.reply_text(f"{sym} → ${price}")
     except Exception as e:
         await update.message.reply_text("Crypto error: "+str(e))`,
     regs: [`application.add_handler(CommandHandler("crypto", crypto))`]
   }},
   stocks(){ return {
     defs: `async def stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Add a stocks API of your choice (stub).")`,
+    sym = (context.args[0] if context.args else None)
+    if not sym:
+        await update.message.reply_text("Usage: /stock <SYMBOL>")
+        return
+    if requests is None:
+        await update.message.reply_text("Install 'requests' to use /stock.")
+        return
+    try:
+        r = requests.get(f"https://query1.finance.yahoo.com/v7/finance/quote?symbols={sym}", timeout=8).json()
+        q = r.get("quoteResponse",{}).get("result",[])
+        if not q:
+            await update.message.reply_text("No data for symbol: "+sym)
+            return
+        item = q[0]
+        name = item.get("shortName") or item.get("symbol")
+        price = item.get("regularMarketPrice")
+        change = item.get("regularMarketChange")
+        pct = item.get("regularMarketChangePercent")
+        await update.message.reply_text(f"{name}: {price} ({change} / {pct}%)")
+    except Exception as e:
+        await update.message.reply_text("Stock error: "+str(e))`,
     regs: [`application.add_handler(CommandHandler("stock", stock))`]
   }},
   math(){ return {
     defs: `async def calc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     expr=" ".join(context.args)
+    if not expr:
+        await update.message.reply_text("Usage: /calc <expression>")
+        return
     try:
-        res=str(eval(expr,{"__builtins__":{}},{}))
+        # safe-ish eval: no builtins, no names
+        res=str(eval(expr,{"__builtins__":None},{}))
         await update.message.reply_text(res)
     except Exception as e:
         await update.message.reply_text("Calc error: "+str(e))`,
@@ -570,9 +624,13 @@ async def card(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Define: "+k)
 async def card_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ans=context.user_data.get("flash_ans")
-    if ans and update.message and update.message.text and update.message.text.trim:
-        pass`,
-    regs: [`application.add_handler(CommandHandler("card", card))`]
+    if ans and update.message and update.message.text and update.message.text.strip():
+        if update.message.text.strip().lower()==ans:
+            await update.message.reply_text("✅ Correct!")
+            context.user_data["flash_ans"]=None
+        else:
+            await update.message.reply_text("❌ Try again.")`,
+    regs: [`application.add_handler(CommandHandler("card", card)),`,`application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, card_answer), group=11)`]
   }},
   journal(){ return {
     defs: `async def note(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -581,8 +639,17 @@ async def card_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: /note <text>")
         return
     notes=context.user_data.get("notes",[]); notes.append(text); context.user_data["notes"]=notes
-    await update.message.reply_text("Saved. You have "+str(len(notes))+" notes.")`,
-    regs: [`application.add_handler(CommandHandler("note", note))`]
+    await update.message.reply_text("Saved. You have "+str(len(notes))+" notes.")
+async def notes_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    notes=context.user_data.get("notes",[])
+    if not notes:
+        await update.message.reply_text("No notes.")
+        return
+    await update.message.reply_text("\\n".join(f"{i+1}. {n}" for i,n in enumerate(notes)))`,
+    regs: [
+      `application.add_handler(CommandHandler("note", note))`,
+      `application.add_handler(CommandHandler("notes", notes_list))`
+    ]
   }},
   habit(){ return {
     defs: `async def habit(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -596,13 +663,14 @@ async def card_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     defs: `async def pushups(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         n=int(context.args[0]); await update.message.reply_text("Do "+str(n)+" push-ups! 💪")
-    except: await update.message.reply_text("Usage: /pushups <count>")`,
+    except:
+        await update.message.reply_text("Usage: /pushups <count>")`,
     regs: [`application.add_handler(CommandHandler("pushups", pushups))`]
   }},
   recipes(){ return {
-    defs: `RECIPES={"pasta":"Boil → Sauce → Toss","omelette":"Eggs → Whisk → Pan"}
+    defs: `RECIPES={"pasta":"Boil water → Cook pasta → Make sauce → Toss","omelette":"Eggs → Whisk → Cook in pan"}
 async def recipe(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    key=" ".join(context.args).toLowerCase() if context.args else ""
+    key=" ".join(context.args).lower() if context.args else ""
     steps=RECIPES.get(key,"Try: pasta / omelette")
     await update.message.reply_text(steps)`,
     regs: [`application.add_handler(CommandHandler("recipe", recipe))`]
@@ -611,7 +679,7 @@ async def recipe(update: Update, context: ContextTypes.DEFAULT_TYPE):
     defs: `SUB={"buttermilk":"milk + lemon juice","brown sugar":"white sugar + molasses"}
 async def substitute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     item=" ".join(context.args).lower()
-    await update.message.reply_text(SUB.get(item,"No sub known."))`,
+    await update.message.reply_text(SUB.get(item,"No substitution known."))`,
     regs: [`application.add_handler(CommandHandler("sub", substitute))`]
   }},
   fortune(){ return {
@@ -691,10 +759,11 @@ async def listtasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
   budget(){ return {
     defs: `async def spend(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        amt=float(context.args[0]); note=" ".join(context.args.slice(1)) if hasattr(context.args,"slice") else " ".join(context.args[1:]) or "expense"
+        amt=float(context.args[0]); note=" ".join(context.args[1:]) or "expense"
         ledger=context.user_data.get("ledger",[]); ledger.append(("out",amt,note)); context.user_data["ledger"]=ledger
         await update.message.reply_text("Noted expense: "+str(amt)+" ("+note+")")
-    except: await update.message.reply_text("Usage: /spend <amount> [note]")`,
+    except:
+        await update.message.reply_text("Usage: /spend <amount> [note]")`,
     regs: [`application.add_handler(CommandHandler("spend", spend))`]
   }},
   tips(){ return {
@@ -710,12 +779,19 @@ async def listtasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
   dictionary(){ return {
     defs: `async def define(update: Update, context: ContextTypes.DEFAULT_TYPE):
     w=" ".join(context.args)
-    await update.message.reply_text("Definition of "+w+": (demo placeholder)")`,
+    if not w:
+        await update.message.reply_text("Usage: /define <word>")
+        return
+    # Simple demo: return the word and a note
+    await update.message.reply_text("Definition of "+w+": (demo placeholder). Use a real dictionary API for proper definitions.")`,
     regs: [`application.add_handler(CommandHandler("define", define))`]
   }},
   writing(){ return {
     defs: `async def rewrite(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt=" ".join(context.args)
+    if not txt:
+        await update.message.reply_text("Usage: /rewrite <text>")
+        return
     await update.message.reply_text("Edited: "+(txt.capitalize() if txt else ""))`,
     regs: [`application.add_handler(CommandHandler("rewrite", rewrite))`]
   }},
@@ -730,6 +806,9 @@ async def genpass(update: Update, context: ContextTypes.DEFAULT_TYPE):
   api_tester(){ return {
     defs: `async def get(update: Update, context: ContextTypes.DEFAULT_TYPE):
     url=" ".join(context.args)
+    if not url:
+        await update.message.reply_text("Usage: /get <url>")
+        return
     if requests is None:
         await update.message.reply_text("Install 'requests' to use /get.")
         return
@@ -742,103 +821,273 @@ async def genpass(update: Update, context: ContextTypes.DEFAULT_TYPE):
     regs: [`application.add_handler(CommandHandler("get", get))`]
   }},
   sports(){ return {
-    defs: `async def score(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Scores API needed. Stub ready.")`,
+    defs: `import requests
+async def score(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        team = " ".join(context.args) or "football"
+        resp = requests.get(f"https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t={team}", timeout=8)
+        data = resp.json()
+        if data.get("teams"):
+            name = data["teams"][0].get("strTeam","?")
+            league = data["teams"][0].get("strLeague","?")
+            await update.message.reply_text(f"{name} plays in {league}")
+        else:
+            await update.message.reply_text("No team found with that name.")
+    except Exception as e:
+        await update.message.reply_text("Error: "+str(e))`,
     regs: [`application.add_handler(CommandHandler("score", score))`]
   }},
   movies(){ return {
-    defs: `async def movie(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Add TMDB API for real data. Stub ready.")`,
+    defs: `import requests
+async def movie(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = " ".join(context.args) or "Inception"
+    try:
+        key = context.bot_data.get("api_keys",{}).get("omdb","thewdb")
+        r = requests.get(f"https://www.omdbapi.com/?t={query}&apikey={key}", timeout=8)
+        data = r.json()
+        if data.get("Response")=="True":
+            title=data.get("Title"); year=data.get("Year"); plot=data.get("Plot","N/A")
+            await update.message.reply_text(f"{title} ({year}): {plot}")
+        else:
+            await update.message.reply_text("Movie not found.")
+    except Exception as e:
+        await update.message.reply_text("Error: "+str(e))`,
     regs: [`application.add_handler(CommandHandler("movie", movie))`]
   }},
   space(){ return {
-    defs: `async def apod(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("NASA APOD requires API key. Stub ready.")`,
+    defs: `import requests
+async def apod(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        key = context.bot_data.get("api_keys",{}).get("nasa","DEMO_KEY")
+        url=f"https://api.nasa.gov/planetary/apod?api_key={key}"
+        resp=requests.get(url, timeout=8).json()
+        await update.message.reply_text(f"{resp.get('title','')}\n{resp.get('url','')}\n{resp.get('explanation','')[:150]}...")
+    except Exception as e:
+        await update.message.reply_text("Error: "+str(e))`,
     regs: [`application.add_handler(CommandHandler("apod", apod))`]
   }},
   cars(){ return {
-    defs: `async def car(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Car facts coming right up (demo).")`,
+    defs: `import random
+async def car(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    brands=["Tesla","BMW","Audi","Mercedes","Toyota"]
+    facts={
+        "Tesla":"Electric cars leading innovation.",
+        "BMW":"Known for performance and luxury.",
+        "Audi":"Famous for Quattro AWD tech.",
+        "Mercedes":"Luxury combined with safety.",
+        "Toyota":"Leader in hybrid vehicles."
+    }
+    brand=" ".join(context.args) or random.choice(brands)
+    await update.message.reply_text(f"{brand}: {facts.get(brand,'No info available.')}")`,
     regs: [`application.add_handler(CommandHandler("car", car))`]
   }},
   design(){ return {
-    defs: `async def palette(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("#ff0077 #0e0e12 #1a1b23 (demo palette)")`,
+    defs: `import random
+async def palette(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    colors=["#ff0077","#0e0e12","#1a1b23","#32a852","#f1c40f"]
+    random.shuffle(colors)
+    await update.message.reply_text("Palette: "+" ".join(colors[:3]))`,
     regs: [`application.add_handler(CommandHandler("palette", palette))`]
   }},
   art(){ return {
     defs: `async def art(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Describe art, get a critique (demo).")`,
-    regs: [`application.add_handler(CommandHandler("art", art))`]
+    await update.message.reply_text("Art is subjective. Send a short description: /art <description> and I'll offer a small critique.")
+async def art_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    desc=" ".join(context.args)
+    if not desc:
+        await update.message.reply_text("Usage: /art <short description>")
+        return
+    await update.message.reply_text("Nice! I see composition, balance and a focus on "+(desc.split()[0] if desc else "subject")+" (demo critique).")`,
+    regs: [`application.add_handler(CommandHandler("art", art)),`,`application.add_handler(CommandHandler("artdesc", art_desc))`]
   }},
   photos(){ return {
     defs: `async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Use /photo with a URL in a real build (demo).")`,
+    url = (context.args[0] if context.args else None)
+    if not url and update.message.photo:
+        await update.message.reply_text("Nice photo! (photo attachment received).")
+        return
+    if url:
+        await update.message.reply_text("Received URL: "+url+" — (demo: no further processing).")
+    else:
+        await update.message.reply_text("Send /photo <image_url> or attach an image.")`,
     regs: [`application.add_handler(CommandHandler("photo", photo))`]
   }},
   spacefacts(){ return {
-    defs: `async def spacefacts(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Space is big. Really big. (demo)")`,
+    defs: `import random
+async def spacefacts(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    facts=[
+        "The Sun accounts for 99.86% of the Solar System's mass.",
+        "A day on Venus is longer than its year.",
+        "Neutron stars can spin 600 times per second.",
+        "There’s a diamond planet twice the size of Earth."
+    ]
+    await update.message.reply_text(random.choice(facts))`,
     regs: [`application.add_handler(CommandHandler("space", spacefacts))`]
   }},
   facts(){ return {
-    defs: `async def fact(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Random fact (demo).")`,
+    defs: `import random
+async def fact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    facts=[
+        "Honey never spoils.",
+        "Bananas are berries.",
+        "Sharks existed before trees.",
+        "Octopuses have three hearts."
+    ]
+    await update.message.reply_text(random.choice(facts))`,
     regs: [`application.add_handler(CommandHandler("fact", fact))`]
   }},
   nutrition(){ return {
     defs: `async def calories(update: Update, context: ContextTypes.DEFAULT_TYPE):
     food=" ".join(context.args) or "banana"
-    await update.message.reply_text(f"Estimated calories for {food}: 100-200 (demo)")`,
+    chart={"banana":105,"apple":95,"egg":78,"bread":80}
+    cal=chart.get(food.lower(),"Unknown")
+    await update.message.reply_text(f"Estimated calories for {food}: {cal}")`,
     regs: [`application.add_handler(CommandHandler("calories", calories))`]
   }},
   petcare(){ return {
     defs: `async def pet(update: Update, context: ContextTypes.DEFAULT_TYPE):
     animal=" ".join(context.args) or "cat"
-    await update.message.reply_text(f"Care tips for {animal}: fresh water, proper diet, regular checkups.")`,
+    tips={
+        "cat":"Provide scratching posts and balanced diet.",
+        "dog":"Walk daily and give plenty of playtime.",
+        "fish":"Keep water clean and monitor pH levels."
+    }
+    await update.message.reply_text(f"Tips for {animal}: {tips.get(animal,'Ensure proper care and vet visits.')})"`,
     regs: [`application.add_handler(CommandHandler("pet", pet))`]
   }},
   wildlife(){ return {
     defs: `async def animal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     a=" ".join(context.args) or "elephant"
-    await update.message.reply_text(f"{a}: large, majestic, herbivore (demo)")`,
+    info={
+        "elephant":"Largest land mammal; herbivore.",
+        "lion":"King of the jungle; carnivore.",
+        "panda":"Eats mostly bamboo; endangered."
+    }
+    await update.message.reply_text(info.get(a,f"{a}: No info available."))`,
     regs: [`application.add_handler(CommandHandler("animal", animal))`]
   }},
   garden(){ return {
     defs: `async def grow(update: Update, context: ContextTypes.DEFAULT_TYPE):
     plant=" ".join(context.args) or "tomato"
-    await update.message.reply_text(f"Tips to grow {plant}: sun, water, soil. (demo)")`,
+    tips={
+        "tomato":"Needs sunlight and regular watering.",
+        "rose":"Prefers well-drained soil and pruning.",
+        "basil":"Thrives in warm conditions."
+    }
+    await update.message.reply_text(f"Tips for {plant}: {tips.get(plant,'Basic care applies.')})"`,
     regs: [`application.add_handler(CommandHandler("grow", grow))`]
   }},
   calendar_stub(){ return {
-    defs: `async def calendar(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Calendar integration stub.")`,
-    regs: [`application.add_handler(CommandHandler("calendar", calendar))`]
+    defs: `async def add_event(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /addevent YYYY-MM-DD title
+    if len(context.args) < 2:
+        await update.message.reply_text("Usage: /addevent <YYYY-MM-DD> <title>")
+        return
+    date = context.args[0]
+    title = " ".join(context.args[1:])
+    db = context.bot_data.setdefault("calendar", {})
+    db.setdefault(date, []).append(title)
+    await update.message.reply_text(f"Event added on {date}: {title}")
+async def myevents(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db = context.bot_data.get("calendar",{})
+    if not db:
+        await update.message.reply_text("No events scheduled.")
+        return
+    lines=[]
+    for d,items in sorted(db.items()):
+        for it in items:
+            lines.append(f"{d}: {it}")
+    await update.message.reply_text("\\n".join(lines))`,
+    regs: [
+      `application.add_handler(CommandHandler("addevent", add_event))`,
+      `application.add_handler(CommandHandler("myevents", myevents))`
+    ]
   }},
   database_stub(){ return {
-    defs: `async def db(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Database features require DB driver. Stub.")`,
-    regs: [`application.add_handler(CommandHandler("db", db))`]
+    defs: `import json, os
+DB_PATH="tb100_db.json"
+def _read_db():
+    try:
+        with open(DB_PATH,"r",encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+def _write_db(obj):
+    try:
+        with open(DB_PATH,"w",encoding="utf-8") as f:
+            json.dump(obj,f,ensure_ascii=False,indent=2)
+    except Exception:
+        pass
+async def db_set(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if len(context.args) < 2:
+        await update.message.reply_text("Usage: /db_set <key> <value>")
+        return
+    key=context.args[0]; val=" ".join(context.args[1:])
+    db=_read_db(); db[key]=val; _write_db(db)
+    await update.message.reply_text("Saved.")
+async def db_get(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /db_get <key>")
+        return
+    key=context.args[0]; db=_read_db()
+    await update.message.reply_text(db.get(key,"(none)"))`,
+    regs: [
+      `application.add_handler(CommandHandler("db_set", db_set))`,
+      `application.add_handler(CommandHandler("db_get", db_get))`
+    ]
   }},
   cloud_stub(){ return {
-    defs: `async def cloud(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Cloud ops stub.")`,
-    regs: [`application.add_handler(CommandHandler("cloud", cloud))`]
+    defs: `async def cloud_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    api = context.bot_data.get("api_keys",{}).get("cloud")
+    if api:
+        await update.message.reply_text("Cloud key configured (hidden). Use cloud-specific commands in your real deployment.")
+    else:
+        await update.message.reply_text("No cloud API key set. Use /setapikey cloud <key> to store one.")`,
+    regs: [`application.add_handler(CommandHandler("cloud", cloud_info))`]
   }},
   support_stub(){ return {
-    defs: `async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("I'm here to listen. (stub)")`,
-    regs: [`application.add_handler(CommandHandler("support", support))`]
+    defs: `async def ticket(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /ticket <message>
+    if not context.args:
+        await update.message.reply_text("Usage: /ticket <message>")
+        return
+    msg=" ".join(context.args)
+    tickets=context.bot_data.setdefault("tickets",[])
+    tid=len(tickets)+1
+    tickets.append({"id":tid,"user":update.effective_user.id if update.effective_user else None,"msg":msg})
+    await update.message.reply_text(f"Ticket #{tid} submitted. Support will review it (demo).")
+async def list_tickets(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # admin-ish: return tickets
+    tickets=context.bot_data.get("tickets",[])
+    if not tickets: await update.message.reply_text("No tickets."); return
+    await update.message.reply_text("\\n".join(f\"#{t['id']}: {t['msg']}\" for t in tickets))`,
+    regs: [
+      `application.add_handler(CommandHandler("ticket", ticket))`,
+      `application.add_handler(CommandHandler("tickets", list_tickets))`
+    ]
   }},
   dreams_stub(){ return {
-    defs: `async def dream(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Dream interpreter (stub).")`,
+    defs: `import random
+async def dream(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    desc=" ".join(context.args) or ""
+    meanings=["change","anxiety","hidden desire","transition","letting go"]
+    await update.message.reply_text("Dream note: "+(desc[:200] or "(no description)"))
+    await update.message.reply_text("Possible theme (demo): "+random.choice(meanings))`,
     regs: [`application.add_handler(CommandHandler("dream", dream))`]
   }},
   coach_stub(){ return {
     defs: `async def coach(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Coach tips (stub).")`,
-    regs: [`application.add_handler(CommandHandler("coach", coach))`]
+    tip = "Break tasks into tiny steps, celebrate small wins."
+    await update.message.reply_text(tip)
+async def setcoachgoal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    goal=" ".join(context.args)
+    if not goal: await update.message.reply_text("Usage: /setcoachgoal <goal>"); return
+    context.user_data["coach_goal"]=goal
+    await update.message.reply_text("Goal saved: "+goal)`,
+    regs: [
+      `application.add_handler(CommandHandler("coach", coach))`,
+      `application.add_handler(CommandHandler("setcoachgoal", setcoachgoal))`
+    ]
   }},
   gift_stub(){ return {
     defs: `async def gift(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -847,73 +1096,161 @@ async def genpass(update: Update, context: ContextTypes.DEFAULT_TYPE):
     regs: [`application.add_handler(CommandHandler("gift", gift))`]
   }},
   birthdays_stub(){ return {
-    defs: `async def bday(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Birthday reminder stub.")`,
-    regs: [`application.add_handler(CommandHandler("bday", bday))`]
+    defs: `async def setbday(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /setbday name YYYY-MM-DD
+    if len(context.args) < 2:
+        await update.message.reply_text("Usage: /setbday <name> <YYYY-MM-DD>")
+        return
+    name=context.args[0]; date=context.args[1]
+    db=context.bot_data.setdefault("birthdays",{})
+    db[name]=date
+    await update.message.reply_text(f"Saved birthday for {name} on {date}")
+async def listbdays(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db=context.bot_data.get("birthdays",{})
+    if not db: await update.message.reply_text("No birthdays set."); return
+    await update.message.reply_text("\\n".join(f\"{n}: {d}\" for n,d in db.items()))`,
+    regs: [
+      `application.add_handler(CommandHandler("setbday", setbday))`,
+      `application.add_handler(CommandHandler("bdaylist", listbdays))`
+    ]
   }},
   anime_stub(){ return {
     defs: `async def anime(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Anime updates stub.")`,
+    query=" ".join(context.args) or ""
+    if not query:
+        await update.message.reply_text("Usage: /anime <title>")
+        return
+    if requests is None:
+        await update.message.reply_text("Install 'requests' to use /anime (uses jikan.moe).")
+        return
+    try:
+        r=requests.get(f"https://api.jikan.moe/v4/anime?q={query}&limit=3", timeout=8).json()
+        data=r.get("data",[])
+        if not data:
+            await update.message.reply_text("No anime found.")
+            return
+        lines=[]
+        for a in data[:3]:
+            lines.append(f\"{a.get('title')}: {a.get('url')}\")
+        await update.message.reply_text(\"\\n\".join(lines))
+    except Exception as e:
+        await update.message.reply_text(\"Anime error: \"+str(e))`,
     regs: [`application.add_handler(CommandHandler("anime", anime))`]
   }},
   gaming_stub(){ return {
     defs: `async def game(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Gaming stats stub.")`,
+    q=" ".join(context.args) or ""
+    if not q:
+        await update.message.reply_text("Usage: /game <title>")
+        return
+    # fallback: provide store search links
+    await update.message.reply_text(f"Search on Steam: https://store.steampowered.com/search/?term={q.replace(' ','+')}\nSearch on Epic: https://www.epicgames.com/store/en-US/browse?q={q.replace(' ','+')}")
+`,
     regs: [`application.add_handler(CommandHandler("game", game))`]
   }},
   steam_stub(){ return {
     defs: `async def steam(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Steam deals stub.")`,
+    q=" ".join(context.args) or ""
+    if not q:
+        await update.message.reply_text("Usage: /steam <game name>")
+        return
+    # If user set steam API key it can be used; otherwise return search URL
+    key=context.bot_data.get("api_keys",{}).get("steam")
+    await update.message.reply_text(f"Steam search: https://store.steampowered.com/search/?term={q.replace(' ','+')} (API key {'configured' if key else 'not configured'})")`,
     regs: [`application.add_handler(CommandHandler("steam", steam))`]
   }},
   twitch_stub(){ return {
     defs: `async def twitch(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Twitch tracker stub.")`,
+    q=" ".join(context.args) or ""
+    if not q:
+        await update.message.reply_text("Usage: /twitch <channel>")
+        return
+    await update.message.reply_text(f"Twitch lookup (demo): https://www.twitch.tv/{q}")`,
     regs: [`application.add_handler(CommandHandler("twitch", twitch))`]
   }},
   spotify_stub(){ return {
     defs: `async def spotify(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Spotify stub.")`,
+    q=" ".join(context.args) or ""
+    if not q:
+        await update.message.reply_text("Usage: /spotify <artist or track>")
+        return
+    key=context.bot_data.get("api_keys",{}).get("spotify")
+    if key:
+        await update.message.reply_text("Spotify API key configured. Use a server-side integration for full search (demo).")
+    else:
+        await update.message.reply_text(f"Search on Spotify: https://open.spotify.com/search/{q.replace(' ','%20')}")`,
     regs: [`application.add_handler(CommandHandler("spotify", spotify))`]
   }},
   radio_stub(){ return {
     defs: `async def radio(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Radio stub.")`,
+    await update.message.reply_text("Try radio directories: https://tunein.com or https://radio.garden/ (demo links)")`,
     regs: [`application.add_handler(CommandHandler("radio", radio))`]
   }},
   resume_stub(){ return {
     defs: `async def resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Resume builder stub.")`,
-    regs: [`application.add_handler(CommandHandler("resume", resume))`]
+    # /resume <short summary>  - stores a short resume text
+    txt=" ".join(context.args)
+    if not txt:
+        await update.message.reply_text("Usage: /resume <one-line summary>")
+        return
+    context.user_data["resume"]=txt
+    await update.message.reply_text("Saved one-line resume. Use /showresume to view.")
+async def show_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    r=context.user_data.get("resume")
+    await update.message.reply_text(r or "No resume saved.")`,
+    regs: [
+      `application.add_handler(CommandHandler("resume", resume))`,
+      `application.add_handler(CommandHandler("showresume", show_resume))`
+    ]
   }},
   jobs_stub(){ return {
     defs: `async def jobs(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Job search stub.")`,
+    q=" ".join(context.args) or ""
+    if not q:
+        await update.message.reply_text("Usage: /jobs <query> — returns job search links")
+        return
+    await update.message.reply_text("Search jobs: https://www.remoteok.io/remote-"+q.replace(" ","-")+" or https://www.indeed.com/jobs?q="+q.replace(" ","+"))`,
     regs: [`application.add_handler(CommandHandler("jobs", jobs))`]
   }},
   smarthome_stub(){ return {
     defs: `async def smarthome(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Smart home stub.")`,
+    await update.message.reply_text("Smart home stub. Use /setapikey cloud <key> to store cloud token for real integrations (demo).")`,
     regs: [`application.add_handler(CommandHandler("smarthome", smarthome))`]
   }},
   transport_stub(){ return {
     defs: `async def train(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Train timetable stub.")`,
+    # Demo /train <from> <to>
+    if len(context.args) < 2:
+        await update.message.reply_text("Usage: /train <from> <to>")
+        return
+    frm=context.args[0]; to=context.args[1]
+    await update.message.reply_text(f"Search timetables: https://www.google.com/search?q={frm}+to+{to}+train+time")`,
     regs: [`application.add_handler(CommandHandler("train", train))`]
   }},
   horoscope_stub(){ return {
-    defs: `async def horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Horoscope stub.")`,
+    defs: `import random
+async def horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    sign = (context.args[0].lower() if context.args else None)
+    signs=["aries","taurus","gemini","cancer","leo","virgo","libra","scorpio","sagittarius","capricorn","aquarius","pisces"]
+    if not sign or sign not in signs:
+        await update.message.reply_text("Usage: /horoscope <sign> (e.g., aries) — available signs: "+", ".join(signs))
+        return
+    msgs=["A day of small wins.","Expect surprises.","Focus on rest.","Financial caution advised.","Love is in the air."]
+    await update.message.reply_text(f"{sign.capitalize()}: "+random.choice(msgs))`,
     regs: [`application.add_handler(CommandHandler("horoscope", horoscope))`]
   }},
   astrology_stub(){ return {
     defs: `async def astrology(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Astrology stub.")`,
+    await update.message.reply_text("Astrology stub: use /horoscope <sign> for quick horoscopes. For birth-chart-level analysis, integrate an astrology API.")`,
     regs: [`application.add_handler(CommandHandler("astrology", astrology))`]
   }},
   code_help(){ return {
     defs: `async def explain(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Paste code; I'll suggest improvements (demo).")`,
+    if not (update.message and update.message.text):
+        await update.message.reply_text("Send code after /explain (demo).")
+        return
+    txt = update.message.text.replace("/explain","",1).strip()
+    await update.message.reply_text("Short advice: keep functions small, add docstrings, and write tests. (demo)")`,
     regs: [`application.add_handler(CommandHandler("explain", explain))`]
   }},
   custom(){ return {
@@ -922,6 +1259,7 @@ async def genpass(update: Update, context: ContextTypes.DEFAULT_TYPE):
     regs: [`application.add_handler(CommandHandler("custom", custom))`]
   }}
 };
+
 
 /* -----------------------------
    Extras snippet builders
